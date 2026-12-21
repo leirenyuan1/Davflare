@@ -266,8 +266,20 @@ describe("Main", () => {
     fireEvent.click(screen.getByRole("button", { name: strings.copy }));
     expect(onNotify).toHaveBeenCalledWith(translate("copiedToClipboard"), "success");
     fireEvent.click(screen.getByRole("button", { name: strings.delete }));
-    fireEvent.click(screen.getByRole("button", { name: strings.confirmAction }));
-    await waitFor(() => expect(mockMoveTrash).toHaveBeenCalled());
+    let finish!: () => void;
+    mockMoveTrash.mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve({ results: [{ id: "t1" }] });
+    }));
+    const confirm = screen.getByRole("button", { name: strings.confirmAction });
+    fireEvent.click(confirm);
+    expect(confirm).toBeDisabled();
+    expect(screen.getByRole("progressbar")).toBeInTheDocument();
+    fireEvent.click(confirm);
+    fireEvent.keyDown(confirm, { key: "Escape" });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(mockMoveTrash).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   test("context menu copy/cut/download and open folder", async () => {
@@ -397,4 +409,15 @@ describe("Main", () => {
     renderMain();
     await waitFor(() => expect(mockFetchPath).not.toHaveBeenCalled());
   });
+});
+
+test("an empty filtered view offers to clear the file type instead of uploading", async () => {
+  mockFetchPath.mockResolvedValue([file]);
+  renderMain();
+  await screen.findByText(file.name);
+  fireEvent.click(screen.getByLabelText(strings.fileFilters));
+  fireEvent.click(screen.getByText(strings.typeImage));
+  fireEvent.click(screen.getByLabelText(strings.close));
+  fireEvent.click(await screen.findByText(strings.resetFileFilter));
+  expect(await screen.findByText(file.name)).toBeInTheDocument();
 });
