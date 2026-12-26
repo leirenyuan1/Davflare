@@ -7,6 +7,7 @@ import { vi, type Mock } from "vitest";
 import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
+import { recentKey } from "../recent";
 import Main from "../../Main";
 import { ClipboardProvider } from "../clipboard";
 import { DEFAULT_FEATURE_FLAGS, useFeatures } from "../features";
@@ -28,6 +29,7 @@ import { setLang, strings, translate } from "../strings";
 import type { TransferTask } from "../types";
 
 vi.mock("../auth", () => ({
+  getApiBase: () => window.location.origin,
   useAuth: vi.fn(),
   authFetch: vi.fn(),
 }));
@@ -249,7 +251,7 @@ describe("Main 全盘搜索加载更多", () => {
       // 第二页带 cursor
       const secondCall = mockSearch.mock.calls[1];
       expect(secondCall[1]).toBe("c1");
-      await waitFor(() => expect(screen.getByText("b.txt")).toBeInTheDocument());
+      expect(screen.getByText("b.txt")).toBeInTheDocument();
       expect(screen.getByText(strings.allLoaded)).toBeInTheDocument();
       // 已加载完：滚动不再触发新的请求
       await act(async () => {
@@ -278,14 +280,12 @@ describe("Main 全盘搜索加载更多", () => {
       await act(async () => {
         vi.runOnlyPendingTimers();
       });
-      await waitFor(() =>
-        expect(onNotify).toHaveBeenCalledWith(
-          "page-2-fail",
-          "error",
-          expect.objectContaining({
-            action: expect.objectContaining({ onClick: expect.any(Function) }),
-          })
-        )
+      expect(onNotify).toHaveBeenCalledWith(
+        "page-2-fail",
+        "error",
+        expect.objectContaining({
+          action: expect.objectContaining({ onClick: expect.any(Function) }),
+        })
       );
     } finally {
       vi.useRealTimers();
@@ -652,7 +652,7 @@ describe("Main 空目录入口", () => {
       await act(async () => {
         vi.advanceTimersByTime(400);
       });
-      await waitFor(() => expect(screen.getByText(strings.clearSearch)).toBeInTheDocument());
+      expect(screen.getByText(strings.clearSearch)).toBeInTheDocument();
       fireEvent.click(screen.getByText(strings.clearSearch));
       expect(onSearchChange).toHaveBeenCalledWith("");
     } finally {
@@ -664,7 +664,7 @@ describe("Main 空目录入口", () => {
 describe("Main 最近文件入口", () => {
   test("打开最近的文件：导航到父目录并触发打开", async () => {
     localStorage.setItem(
-      "flaredrive.recent",
+      recentKey(location.origin, "alice"),
       JSON.stringify([{ key: "x.bin", name: "x.bin", isDir: false, at: 1 }])
     );
     mockFetchPath.mockResolvedValue([
@@ -685,7 +685,7 @@ describe("Main 最近文件入口", () => {
   test("最近条目缺失时提示", async () => {
     const onNotify = vi.fn();
     localStorage.setItem(
-      "flaredrive.recent",
+      recentKey(location.origin, "alice"),
       JSON.stringify([{ key: "gone.txt", name: "gone.txt", isDir: false, at: 1 }])
     );
     renderMain({ kind: "folder", path: "" }, { onNotify });
@@ -698,7 +698,7 @@ describe("Main 最近文件入口", () => {
 
   test("最近的目录直接导航", async () => {
     localStorage.setItem(
-      "flaredrive.recent",
+      recentKey(location.origin, "alice"),
       JSON.stringify([{ key: "docs", name: "docs", isDir: true, at: 1 }])
     );
     const { props } = renderMain();
@@ -770,4 +770,13 @@ describe("Main 上传完成刷新列表", () => {
     });
     await waitFor(() => expect(mockFetchPath.mock.calls.length).toBeGreaterThanOrEqual(2));
   });
+});
+
+test("local folder search reuses the loaded listing after the debounce", async () => {
+  mockFetchPath.mockResolvedValue([file,folder]);
+  renderMain({kind:"folder",path:"work/"},{search:"docs"});
+  await screen.findByText("docs");
+  await waitFor(() => expect(screen.queryByText(file.name)).toBeNull());
+  expect(mockFetchPath).toHaveBeenCalledTimes(1);
+  expect(mockSearch).not.toHaveBeenCalled();
 });

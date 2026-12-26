@@ -105,6 +105,7 @@ function loadBackground(opts: { instanceUrl?: string; granted?: string[] } = {})
       },
     },
     tabs: {
+      onActivated: event(), onUpdated: event(),
       sendMessage: async (tabId: number, msg: unknown) => void calls.sent.push({ tabId, msg }),
       query: async () => [],
       create: async () => ({}),
@@ -376,7 +377,7 @@ describe("#137 UI wiring (popup / edgePanel / settings)", () => {
     expect(popup).toMatch(/\$\("edgeShortcutSet"\)\.addEventListener\("click"[\s\S]{0,120}chrome:\/\/extensions\/shortcuts/);
     expect(read("bookmarks.html")).toContain('id="shortcutsOpen"');
     expect(read("bookmarks.html")).toContain('id="shortcutsUpgradeHint"');
-    expect(read("bookmarksApp.js")).toMatch(/\$\("shortcutsOpen"\)[\s\S]{0,200}chrome:\/\/extensions\/shortcuts/);
+    expect(read("library/events.js")).toMatch(/\$\("shortcutsOpen"\)[\s\S]{0,200}chrome:\/\/extensions\/shortcuts/);
   });
 
   test("link text scraping needs no new persistent host permissions", () => {
@@ -384,4 +385,20 @@ describe("#137 UI wiring (popup / edgePanel / settings)", () => {
     expect(manifest.permissions).toEqual(expect.arrayContaining(["activeTab", "scripting", "contextMenus"]));
     expect(manifest.host_permissions || []).toEqual([]);
   });
+});
+
+test("save shortcut opens the popup, falls back to the active tab and matches the page context menu", async () => {
+  const bg = loadBackground();
+  const tab = { url: PAGE, title: "Focused" };
+  const popup = vi.spyOn(bg.chrome.action, "openPopup");
+  await bg.chrome.commands.onCommand.fire("save-current-page");
+  expect(popup).toHaveBeenCalledOnce();
+  expect(bg.calls.saved).toEqual([]);
+  popup.mockRejectedValueOnce(new Error("popup unavailable"));
+  Object.assign(bg.chrome.tabs, { query: async () => [tab] });
+  await bg.chrome.commands.onCommand.fire("save-current-page");
+  await bg.chrome.contextMenus.onClicked.fire({ menuItemId: "davflare-save-page" }, tab);
+  expect(bg.calls.saved).toEqual([tab, tab]);
+  await bg.chrome.commands.onCommand.fire("unknown");
+  expect(bg.calls.saved).toHaveLength(2);
 });

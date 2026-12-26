@@ -22,6 +22,7 @@ import { moveToTrash, restoreTrash } from "../trash";
 import { setLang, strings, translate } from "../strings";
 
 vi.mock("../auth", () => ({
+  getApiBase: () => window.location.origin,
   useAuth: vi.fn(),
   authFetch: vi.fn(),
 }));
@@ -190,7 +191,7 @@ describe("Main", () => {
   test("loads folder listing", async () => {
     renderMain();
     await waitFor(() => expect(screen.getByText("a.txt")).toBeInTheDocument());
-    expect(mockFetchPath).toHaveBeenCalledWith("");
+    expect(mockFetchPath).toHaveBeenCalledWith("", expect.any(AbortSignal));
   });
 
   test("R2-only navigation and settings omit external storage", async () => {
@@ -381,6 +382,7 @@ describe("Main", () => {
     fireEvent.keyDown(window, { key: "Backspace" });
     expect(props.navigate).toHaveBeenCalled();
     fireEvent.keyDown(window, { key: "Delete" });
+    await act(async () => {});
   });
 
   test("window file paste and drag overlay", async () => {
@@ -395,29 +397,30 @@ describe("Main", () => {
       },
     });
     Object.defineProperty(pasteEvent, "target", { value: document.body });
-    window.dispatchEvent(pasteEvent);
+    fireEvent(window, pasteEvent);
     await waitFor(() => expect(mockEnqueue).toHaveBeenCalled());
 
     mockCollect.mockResolvedValue([new File(["z"], "drop.txt")]);
     const dt = { types: ["Files"], files: [] };
     const enter = new Event("dragenter", { bubbles: true, cancelable: true });
     Object.defineProperty(enter, "dataTransfer", { value: dt });
-    window.dispatchEvent(enter);
+    fireEvent(window, enter);
     await waitFor(() => expect(screen.getByText(strings.dropToUpload)).toBeInTheDocument());
     const drop = new Event("drop", { bubbles: true, cancelable: true });
     Object.defineProperty(drop, "dataTransfer", { value: dt });
-    window.dispatchEvent(drop);
+    fireEvent(window, drop);
     await waitFor(() => expect(mockCollect).toHaveBeenCalled());
   });
 
   test("global search uses searchFiles", async () => {
     vi.useFakeTimers();
-    renderMain({ kind: "folder", path: "" }, { search: "hello" });
-    await act(async () => {
-      vi.advanceTimersByTime(350);
-    });
-    await waitFor(() => expect(mockSearch).toHaveBeenCalled());
-    vi.useRealTimers();
+    try {
+      renderMain({ kind: "folder", path: "" }, { search: "hello" });
+      await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+      expect(mockSearch).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("sort by size and date still lists files", async () => {

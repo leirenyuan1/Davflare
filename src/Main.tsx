@@ -23,13 +23,9 @@ import MoveDialog from "./MoveDialog";
 import MultiSelectToolbar from "./MultiSelectToolbar";
 import PathBar, { SearchScope } from "./PathBar";
 import RenameDialog from "./RenameDialog";
-import PublishSiteDialog from "./PublishSiteDialog";
-import PublishAlbumDialog from "./PublishAlbumDialog";
-import PublishPodcastDialog from "./PublishPodcastDialog";
-import PublishDownloadsDialog from "./PublishDownloadsDialog";
-import PublishBookshelfDialog from "./PublishBookshelfDialog";
-import PublishDirDialog from "./PublishDirDialog";
-import PublishDocsDialog, { DocsPublishSource } from "./PublishDocsDialog";
+import type { DocsPublishSource } from "./PublishDocsDialog";
+import type { PublishRequest } from "./PublishDialog";
+const PublishDialog = lazy(() => import("./PublishDialog"));
 import { isMarkdownName } from "./app/docsSite";
 import ShareDialog from "./ShareDialog";
 import CollectDialog from "./CollectDialog";
@@ -42,7 +38,8 @@ import { Route } from "./app/route";
 import { ThemeModePreference, Density, FileTypeFilter, SortPref, usePersistedState, ViewMode } from "./app/prefs";
 import { useFolderShortcuts, normalizeFolderPath } from "./app/shortcuts";
 import { Z_INDEX, warmShadow } from "./app/theme";
-import { pushRecent, RecentEntry, useRecent } from "./app/recent";
+import { useAuth, getApiBase } from "./app/auth";
+import { clearRecent, recentKey, pushRecent, RecentEntry, useRecent } from "./app/recent";
 import { strings, translate } from "./app/strings";
 import {
   albumPublishBlockReason,
@@ -135,7 +132,9 @@ function Main({
     cut: cutToClipboard,
     clear: clearClipboard,
   } = useClipboard();
-  const recents = useRecent();
+  const { username } = useAuth();
+  const recentScope = recentKey(getApiBase(), username ?? "");
+  const recents = useRecent(recentScope);
   const shortcuts = useFolderShortcuts();
   const { flags, config } = useFeatures();
 
@@ -163,16 +162,7 @@ function Main({
   const [renameTarget, setRenameTarget] = useState<FileItem | null>(null);
   const [shareTarget, setShareTarget] = useState<FileItem | null>(null);
   const [collectTarget, setCollectTarget] = useState<FileItem | null>(null);
-  const [publishTarget, setPublishTarget] = useState<FileItem | null>(null);
-  const [publishDirTarget, setPublishDirTarget] = useState<FileItem | null>(null);
-  const [publishPodcastTarget, setPublishPodcastTarget] = useState<FileItem | null>(null);
-  const [publishDownloadsTarget, setPublishDownloadsTarget] = useState<FileItem | null>(null);
-  const [publishBookshelfTarget, setPublishBookshelfTarget] = useState<FileItem | null>(null);
-  const [publishDocsSource, setPublishDocsSource] = useState<DocsPublishSource | null>(null);
-  const [albumTarget, setAlbumTarget] = useState<{
-    images: FileItem[];
-    ignored: number;
-  } | null>(null);
+  const [publish, setPublish] = useState<PublishRequest | null>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [detailsFile, setDetailsFile] = useState<FileItem | null>(null);
   const [previewFile, setPreviewFile] = useState<FileItem | null>(null);
@@ -319,6 +309,9 @@ function Main({
   });
   folderCountsSetterRef.current = setFolderCounts;
   clearSelectionRef.current = () => setSelectedKeys([]);
+  useEffect(() => {
+    clearSelection();
+  }, [clearSelection, debouncedSearch, searchScope, typeFilter, showHidden]);
 
   useEffect(() => {
     if (focusedKey && !visibleFiles.some((file) => file.key === focusedKey)) {
@@ -351,10 +344,10 @@ function Main({
   const rememberFolder = useCallback((key: string) => {
     const file = files.find((item) => item.key === key);
     if (file?.isDir) {
-      pushRecent({ key: file.key, name: file.name, isDir: true });
+      pushRecent(recentScope, { key: file.key, name: file.name, isDir: true });
     }
     navigateFolder(key);
-  }, [files, navigateFolder]);
+  }, [files, navigateFolder, recentScope]);
 
   const handleOpenMenu = useCallback(
     (position: { clientX: number; clientY: number }, file: FileItem) => {
@@ -371,14 +364,14 @@ function Main({
     (key: string) => {
       const file = files.find((item) => item.key === key);
       if (!file) return;
-      pushRecent({ key: file.key, name: file.name, isDir: false });
+      pushRecent(recentScope, { key: file.key, name: file.name, isDir: false });
       if (isPreviewable(file)) {
         setPreviewFile(file);
       } else {
         openFile(key).catch((error) => onNotify(errorMessage(error), "error"));
       }
     },
-    [files, onNotify]
+    [files, onNotify, recentScope]
   );
 
   const previewSiblings = useMemo(() => {
@@ -457,19 +450,19 @@ function Main({
             onNotify(translate("publishSiteOnlyFolder"), "error");
             return;
           }
-          window.setTimeout(() => setPublishTarget(file), 50);
+          window.setTimeout(() => setPublish({kind: "site", folder: file}), 50);
         } else if (action === "publishPodcast") {
-          if (file.isDir) window.setTimeout(() => setPublishPodcastTarget(file), 50);
+          if (file.isDir) window.setTimeout(() => setPublish({kind: "podcast", folder: file}), 50);
         } else if (action === "publishDownloads") {
-          if (file.isDir) window.setTimeout(() => setPublishDownloadsTarget(file), 50);
+          if (file.isDir) window.setTimeout(() => setPublish({kind: "downloads", folder: file}), 50);
         } else if (action === "publishBookshelf") {
-          if (file.isDir) window.setTimeout(() => setPublishBookshelfTarget(file), 50);
+          if (file.isDir) window.setTimeout(() => setPublish({kind: "bookshelf", folder: file}), 50);
         } else if (action === "publishDir") {
           if (!file.isDir) {
             onNotify(translate("publishSiteOnlyFolder"), "error");
             return;
           }
-          window.setTimeout(() => setPublishDirTarget(file), 50);
+          window.setTimeout(() => setPublish({kind: "dir", folder: file}), 50);
         } else if (action === "publishDocs") {
           const source: DocsPublishSource | null = file.isDir
             ? { kind: "folder", folder: file }
@@ -477,7 +470,7 @@ function Main({
               ? { kind: "files", files: [file], ignored: 0, title: docsTitleFor(cwd) }
               : null;
           if (!source) return;
-          window.setTimeout(() => setPublishDocsSource(source), 50);
+          window.setTimeout(() => setPublish({kind:"docs", source}), 50);
         } else if (action === "copy") {
           copyToClipboard([file.key]);
           onNotify(translate("copiedToClipboard"), "success");
@@ -647,6 +640,7 @@ function Main({
             cwd={cwd}
             onNavigate={navigateFolder}
             stats={listingStats}
+            itemCount={visibleFiles.length}
             searchScope={searchScope}
             onSearchScopeChange={setSearchScope}
             searchQuery={debouncedSearch}
@@ -694,6 +688,7 @@ function Main({
           density={density}
           onDensityChange={setDensity}
           recents={recents}
+          onClearRecent={() => clearRecent(recentScope)}
           onOpenRecent={openRecent}
         />
       </Box>
@@ -977,52 +972,11 @@ function Main({
         onNotify={onNotify}
       />
 
-      <PublishSiteDialog
-        open={Boolean(publishTarget)}
-        folder={publishTarget}
-        onClose={() => setPublishTarget(null)}
-        onNotify={onNotify}
-      />
-
-      <PublishDocsDialog
-        open={Boolean(publishDocsSource)}
-        source={publishDocsSource}
-        onClose={() => setPublishDocsSource(null)}
-        onNotify={onNotify}
-      />
-
-      <PublishPodcastDialog
-        open={Boolean(publishPodcastTarget)}
-        folder={publishPodcastTarget}
-        onClose={() => setPublishPodcastTarget(null)}
-        onNotify={onNotify}
-      />
-      <PublishDownloadsDialog
-        open={Boolean(publishDownloadsTarget)}
-        folder={publishDownloadsTarget}
-        onClose={() => setPublishDownloadsTarget(null)}
-        onNotify={onNotify}
-      />
-      <PublishBookshelfDialog
-        open={Boolean(publishBookshelfTarget)}
-        folder={publishBookshelfTarget}
-        onClose={() => setPublishBookshelfTarget(null)}
-        onNotify={onNotify}
-      />
-      <PublishDirDialog
-        open={Boolean(publishDirTarget)}
-        folder={publishDirTarget}
-        onClose={() => setPublishDirTarget(null)}
-        onNotify={onNotify}
-      />
-
-      <PublishAlbumDialog
-        open={Boolean(albumTarget)}
-        images={albumTarget?.images ?? []}
-        ignoredCount={albumTarget?.ignored ?? 0}
-        onClose={() => setAlbumTarget(null)}
-        onNotify={onNotify}
-      />
+      {publish && (
+        <Suspense fallback={<SectionLoading />}>
+          <PublishDialog request={publish} onClose={() => setPublish(null)} onNotify={onNotify} />
+        </Suspense>
+      )}
 
       {dropActive && route.kind === "folder" && (
         <Box
@@ -1061,7 +1015,7 @@ function Main({
           file={previewFile}
           siblings={previewSiblings}
           onSibling={(file) => {
-            pushRecent({ key: file.key, name: file.name, isDir: false });
+            pushRecent(recentScope, { key: file.key, name: file.name, isDir: false });
             setPreviewFile(file);
           }}
           onClose={() => setPreviewFile(null)}
@@ -1166,7 +1120,7 @@ function Main({
             onNotify(translate("publishSiteOnlyFolder"), "error");
             return;
           }
-          setPublishTarget(file);
+          setPublish({kind: "site", folder: file});
         }}
         onPublishDir={() => {
           if (selectedKeys.length !== 1) return;
@@ -1175,7 +1129,7 @@ function Main({
             onNotify(translate("publishSiteOnlyFolder"), "error");
             return;
           }
-          setPublishDirTarget(file);
+          setPublish({kind: "dir", folder: file});
         }}
         canPublishDocs={
           flags.sites &&
@@ -1193,16 +1147,16 @@ function Main({
           const { docs, ignored } = partitionMarkdownFiles(selected);
           if (docs.length === 0) {
             if (selected.length === 1 && selected[0].isDir) {
-              setPublishDocsSource({ kind: "folder", folder: selected[0] });
+              setPublish({kind:"docs", source:{ kind: "folder", folder: selected[0] }});
             }
             return;
           }
-          setPublishDocsSource({
+          setPublish({kind:"docs", source:{
             kind: "files",
             files: docs,
             ignored: ignored + (selectedKeys.length - selected.length),
             title: docsTitleFor(cwd),
-          });
+          }});
         }}
         canPublishAlbum={
           flags.sites &&
@@ -1221,7 +1175,7 @@ function Main({
             onNotify(reason, "error");
             return;
           }
-          setAlbumTarget({
+          setPublish({kind:"album",
             images,
             ignored: ignored + (selectedKeys.length - selected.length),
           });
@@ -1234,7 +1188,7 @@ function Main({
         onPublishPodcast={() => {
           if (selectedKeys.length !== 1) return;
           const file = files.find((item) => item.key === selectedKeys[0]);
-          if (file?.isDir) setPublishPodcastTarget(file);
+          if (file?.isDir) setPublish({kind: "podcast", folder: file});
         }}
         canPublishDownloads={
           flags.sites &&
@@ -1244,7 +1198,7 @@ function Main({
         onPublishDownloads={() => {
           if (selectedKeys.length !== 1) return;
           const file = files.find((item) => item.key === selectedKeys[0]);
-          if (file?.isDir) setPublishDownloadsTarget(file);
+          if (file?.isDir) setPublish({kind: "downloads", folder: file});
         }}
         canPublishBookshelf={
           flags.sites &&
@@ -1254,7 +1208,7 @@ function Main({
         onPublishBookshelf={() => {
           if (selectedKeys.length !== 1) return;
           const file = files.find((item) => item.key === selectedKeys[0]);
-          if (file?.isDir) setPublishBookshelfTarget(file);
+          if (file?.isDir) setPublish({kind: "bookshelf", folder: file});
         }}
       />
     </Box>
